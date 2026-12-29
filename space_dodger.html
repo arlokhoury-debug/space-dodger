@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Space Dodger</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#030711;color:#eaf5ff;font:16px system-ui,Arial;overflow:hidden}
+#game{display:block;width:100vw;height:100vh;background:radial-gradient(ellipse at 50% 110%,#13294b 0%,#071326 42%,#02050d 100%)}
+#hud{position:fixed;top:12px;left:14px;right:14px;display:flex;justify-content:space-between;gap:12px;pointer-events:none;text-shadow:0 0 10px #7adfff;font-weight:700}
+#hud span{background:#071425bb;border:1px solid #5c9cc655;padding:7px 11px;border-radius:10px}
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#020611b9;padding:18px}
+.panel{width:min(560px,94vw);background:linear-gradient(145deg,#10233b,#07101e);border:1px solid #6dcaff77;border-radius:20px;padding:25px;text-align:center;box-shadow:0 0 45px #1b91d955}
+h1{font-size:clamp(34px,7vw,58px);margin:0 0 8px;letter-spacing:2px;color:#d9f5ff;text-shadow:0 0 22px #39bfff}
+p{color:#c3d9ec;line-height:1.5}.buttons{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:18px}
+button{border:1px solid #65cfff;background:linear-gradient(#1b6390,#123452);color:white;border-radius:11px;padding:11px 17px;font-size:15px;font-weight:700;cursor:pointer}
+button:hover{filter:brightness(1.25)}button:disabled{opacity:.4;cursor:not-allowed}
+.small{font-size:13px;color:#a8c1d7}.hidden{display:none!important}
+#touch{position:fixed;bottom:15px;left:15px;right:15px;display:none;justify-content:space-between;pointer-events:none}
+.pad{display:flex;gap:8px;pointer-events:auto}.touchbtn{width:58px;height:58px;border-radius:50%;background:#123b60bb;border-color:#8bdcff88;touch-action:none;font-size:21px;padding:0}
+#fire{width:76px;height:76px;background:#713d8dcc;border-color:#e3a6ff}
+#shopStats{margin:12px 0;color:#d2e9f8}
+@media(pointer:coarse){#touch{display:flex}#hud{font-size:13px}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud" class="hidden"><span id="score">Score: 0</span><span id="level">Level: 1</span><span id="status">Shield: 0</span><span id="best">Best: 0</span></div>
+<div id="touch" class="hidden">
+ <div class="pad"><button class="touchbtn" data-key="ArrowLeft">◀</button><button class="touchbtn" data-key="ArrowRight">▶</button></div>
+ <div class="pad"><button class="touchbtn" data-key="ArrowUp">▲</button><button class="touchbtn" data-key="ArrowDown">▼</button><button class="touchbtn" id="fire">●</button></div>
+</div>
+<div id="start" class="overlay"><div class="panel">
+<h1>SPACE DODGER</h1><p>Survive the asteroid field. Blast rocks, dodge comets, collect upgrades, and see how far you can get.</p>
+<p><b>Controls:</b> A/D or ←/→ to move, W or Space to fire. Use ↑/↓ to move vertically too.</p>
+<div class="buttons"><button id="startBtn">START GAME</button></div>
+<p class="small">Comets cannot be destroyed. Watch for rare alien patrols!</p>
+</div></div>
+<div id="shop" class="overlay hidden"><div class="panel">
+<h1>SHIP HANGAR</h1><p>Your run is over. Spend your score on permanent ship upgrades before the next flight.</p>
+<div id="shopStats"></div>
+<div class="buttons"><button id="buySpeed">+ Engine speed · 50</button><button id="buyDamage">+ Laser damage · 75</button><button id="buyHull">+ Hull shield · 100</button></div>
+<div class="buttons"><button id="again">FLY AGAIN</button></div>
+<p class="small">Upgrades are saved in this browser.</p>
+</div></div>
+<script>
+(()=>{
+'use strict';
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+const $=id=>document.getElementById(id);
+let W=innerWidth,H=innerHeight,dpr=Math.min(devicePixelRatio||1,2);
+function resize(){W=innerWidth;H=innerHeight;canvas.width=Math.floor(W*dpr);canvas.height=Math.floor(H*dpr);canvas.style.width=W+'px';canvas.style.height=H+'px';ctx.setTransform(dpr,0,0,dpr,0,0)}
+addEventListener('resize',resize);resize();
+const keys={};let running=false,score=0,level=1,frame=0,shake=0,stars=[],rocks=[],comets=[],bullets=[],enemyShots=[],particles=[],powerups=[],aliens=[];
+let lastShot=0,spawn=0,cometSpawn=0,alienSpawn=0,charge=0,charging=false;
+const saved=(()=>{try{return JSON.parse(localStorage.getItem('sd-upgrades')||'{"speed":0,"damage":0,"hull":0}')}catch(e){return {speed:0,damage:0,hull:0}}})();
+let upgrades={speed:saved.speed||0,damage:saved.damage||0,hull:saved.hull||0};
+const bestKey='sd-best';let best=Number(localStorage.getItem(bestKey)||0);
+let player={x:W/2,y:H-100,r:16,speed:5,shield:0,invuln:0};
+function save(){localStorage.setItem('sd-upgrades',JSON.stringify(upgrades))}
+function reset(){score=0;level=1;frame=0;spawn=0;cometSpawn=0;alienSpawn=0;shake=0;rocks=[];comets=[];bullets=[];enemyShots=[];particles=[];powerups=[];aliens=[];player={x:W/2,y:H-100,r:16,speed:5+upgrades.speed*.45,shield:upgrades.hull,invuln:80};updateHud()}
+function start(){reset();running=true;$('start').classList.add('hidden');$('shop').classList.add('hidden');$('hud').classList.remove('hidden');$('touch').classList.remove('hidden');lastShot=0;requestAnimationFrame(loop)}
+function updateHud(){$('score').textContent='Score: '+score;$('level').textContent='Level: '+level;$('status').textContent='Shield: '+player.shield;$('best').textContent='Best: '+best}
+function rand(a,b){return a+Math.random()*(b-a)}
+function addParticle(x,y,color,n=10,power=3){for(let i=0;i<n;i++){let a=rand(0,Math.PI*2),v=rand(.5,power);particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:rand(18,38),max:38,color,size:rand(1,3)})}}
+function circle(x,y,r,color,glow=0){ctx.save();ctx.shadowBlur=glow;ctx.shadowColor=color;ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.restore()}
+function makeRock(){let r=rand(17,38)+Math.min(level*1.4,12);let craters=[];for(let i=0;i<7;i++)craters.push({a:rand(0,Math.PI*2),d:rand(.2,.75),r:rand(.09,.22)});rocks.push({x:rand(r,W-r),y:-r,r,hp:Math.ceil(r/12)+upgrades.damage*0, max:Math.ceil(r/12),vy:rand(1.5,2.8)+level*.22,vx:rand(-.7,.7),rot:rand(0,6),spin:rand(-.02,.02),craters})}
+function shoot(){let now=performance.now();if(now-lastShot<155)return;lastShot=now;bullets.push({x:player.x,y:player.y-20,vy:-9,damage:1+upgrades.damage*.55,color:'#7eeaff',pierce:0});addParticle(player.x,player.y-17,'#7eeaff',3,1.5)}
+function explode(x,y,color='#ffb35b',big=false){addParticle(x,y,color,big?36:18,big?6:4);shake=Math.max(shake,big?10:4)}
+function killRock(i){let r=rocks[i];explode(r.x,r.y,'#ffb56a',true);score+=Math.round(r.r);if(Math.random()<.13)powerups.push({x:r.x,y:r.y,vy:2,type:['shield','rapid','spread','damage'][Math.floor(Math.random()*4)]});rocks.splice(i,1);updateHud()}
+function drawRock(r){ctx.save();ctx.translate(r.x,r.y);ctx.rotate(r.rot);ctx.shadowBlur=18;ctx.shadowColor='#b3a08a';ctx.fillStyle='#596574';ctx.strokeStyle='#b9c4ce';ctx.lineWidth=1.4;ctx.beginPath();for(let i=0;i<11;i++){let a=i*Math.PI*2/11,rr=r.r*(.82+(i%3)*.07);let x=Math.cos(a)*rr,y=Math.sin(a)*rr;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}ctx.closePath();ctx.fill();ctx.stroke();ctx.shadowBlur=0;for(let c of r.craters){let x=Math.cos(c.a)*r.r*c.d,y=Math.sin(c.a)*r.r*c.d;ctx.fillStyle='#303b49';ctx.beginPath();ctx.arc(x,y,r.r*c.r,0,7);ctx.fill();ctx.strokeStyle='#8794a1';ctx.stroke()}if(r.hp<r.max){ctx.strokeStyle='#ffb16a';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(-r.r*.2,-r.r*.2);ctx.lineTo(0,0);ctx.lineTo(r.r*.24,r.r*.34);ctx.stroke()}ctx.restore()}
+function drawPlayer(){ctx.save();ctx.translate(player.x,player.y);ctx.shadowBlur=22;ctx.shadowColor='#51cfff';ctx.fillStyle='#bfefff';ctx.beginPath();ctx.moveTo(0,-22);ctx.lineTo(14,17);ctx.lineTo(0,11);ctx.lineTo(-14,17);ctx.closePath();ctx.fill();ctx.fillStyle='#3989bb';ctx.beginPath();ctx.moveTo(-6,11);ctx.lineTo(0,25+Math.random()*6);ctx.lineTo(6,11);ctx.fill();ctx.fillStyle='#183d60';ctx.beginPath();ctx.ellipse(0,-5,4,8,0,0,7);ctx.fill();ctx.restore();if(player.shield>0){ctx.save();ctx.strokeStyle='#71e9ff';ctx.lineWidth=2;ctx.shadowBlur=16;ctx.shadowColor='#44dfff';ctx.beginPath();ctx.arc(player.x,player.y,27,0,7);ctx.stroke();if(player.shield>1){ctx.beginPath();ctx.arc(player.x,player.y,29,.3,1.4);ctx.stroke()}ctx.restore()}}
+function hitPlayer(){if(player.invuln>0)return;if(player.shield>0){player.shield--;player.invuln=85;explode(player.x,player.y,'#6beaff',true);updateHud()}else{die()}}
+function die(){running=false;best=Math.max(best,score);localStorage.setItem(bestKey,best);$('hud').classList.add('hidden');$('touch').classList.add('hidden');$('shop').classList.remove('hidden');updateShop()}
+function updateShop(){$('shopStats').textContent='Score: '+score+'   •   Engine '+upgrades.speed+'   •   Laser '+upgrades.damage+'   •   Shield '+upgrades.hull;$('buySpeed').disabled=score<50;$('buyDamage').disabled=score<75;$('buyHull').disabled=score<100}
+function buy(type,cost){if(score<cost)return;score-=cost;upgrades[type]++;save();updateShop()}
+$('buySpeed').onclick=()=>buy('speed',50);$('buyDamage').onclick=()=>buy('damage',75);$('buyHull').onclick=()=>buy('hull',100);$('again').onclick=start;$('startBtn').onclick=start;
+function loop(){if(!running)return;frame++;level=1+Math.floor(score/250);let speed=player.speed;
+if(keys.ArrowLeft||keys.a||keys.A)player.x-=speed;if(keys.ArrowRight||keys.d||keys.D)player.x+=speed;if(keys.ArrowUp||keys.w||keys.W)player.y-=speed;if(keys.ArrowDown||keys.s||keys.S)player.y+=speed;
+player.x=Math.max(20,Math.min(W-20,player.x));player.y=Math.max(40,Math.min(H-35,player.y));if(player.invuln>0)player.invuln--;
+if(keys[' ']||keys.w||keys.W)shoot();
+spawn++;if(spawn>Math.max(24,64-level*3)){makeRock();spawn=0}
+cometSpawn++;if(cometSpawn>Math.max(100,220-level*5)){comets.push({x:rand(30,W-30),y:-45,r:rand(13,20),vy:rand(5,7)+level*.25,vx:rand(-1.5,1.5)});cometSpawn=0}
+alienSpawn++;if(alienSpawn>850&&Math.random()<.006){aliens.push({x:rand(40,W-40),y:-30,r:17,hp:3,vy:1.3});alienSpawn=0}
+for(let r of rocks){r.x+=r.vx;r.y+=r.vy;r.rot+=r.spin}
+for(let c of comets){c.x+=c.vx;c.y+=c.vy}
+for(let b of bullets){b.y+=b.vy}
+for(let a of aliens){a.y+=a.vy;if(frame%95===0)enemyShots.push({x:a.x,y:a.y+10,vy:4})}
+for(let b of enemyShots)b.y+=b.vy;
+for(let p of powerups)p.y+=p.vy;
+for(let p of particles){p.x+=p.vx;p.y+=p.vy;p.vx*=.98;p.vy*=.98;p.life--}
+particles=particles.filter(p=>p.life>0);rocks=rocks.filter(r=>r.y<H+80);comets=comets.filter(c=>c.y<H+60);bullets=bullets.filter(b=>b.y>-30);enemyShots=enemyShots.filter(b=>b.y<H+30);aliens=aliens.filter(a=>a.y<H+40);powerups=powerups.filter(p=>p.y<H+30);
+for(let i=rocks.length-1;i>=0;i--){let r=rocks[i];for(let j=bullets.length-1;j>=0;j--){let b=bullets[j];if(Math.hypot(r.x-b.x,r.y-b.y)<r.r){r.hp-=b.damage;bullets.splice(j,1);addParticle(b.x,b.y,'#9beeff',4,2);if(r.hp<=0){killRock(i)}break}}if(rocks[i]&&Math.hypot(r.x-player.x,r.y-player.y)<r.r+13)hitPlayer()}
+for(let c of comets)if(Math.hypot(c.x-player.x,c.y-player.y)<c.r+14)hitPlayer();
+for(let a of aliens){for(let j=bullets.length-1;j>=0;j--){let b=bullets[j];if(Math.hypot(a.x-b.x,a.y-b.y)<a.r){a.hp--;bullets.splice(j,1);if(a.hp<=0){score+=60;explode(a.x,a.y,'#d98aff',true);a.y=H+999;updateHud()}break}}if(Math.hypot(a.x-player.x,a.y-player.y)<a.r+14)hitPlayer()}
+for(let b of enemyShots)if(Math.hypot(b.x-player.x,b.y-player.y)<12) {b.y=H+999;hitPlayer()}
+for(let p of powerups){if(Math.hypot(p.x-player.x,p.y-player.y)<28){if(p.type==='shield')player.shield++;if(p.type==='rapid')player.speed+=.2;if(p.type==='spread')player.shield++;if(p.type==='damage')upgrades.damage=Math.min(8,upgrades.damage+1);explode(p.x,p.y,'#b5ffdc');p.y=H+999;updateHud()}}
+draw();updateHud();requestAnimationFrame(loop)}
+function draw(){ctx.save();if(shake>0){ctx.translate(rand(-shake,shake),rand(-shake,shake));shake*=.84;if(shake<.3)shake=0}
+ctx.clearRect(-20,-20,W+40,H+40);
+for(let s of stars){s.y+=s.v;if(s.y>H){s.y=0;s.x=rand(0,W)}ctx.fillStyle='rgba(190,225,255,'+s.a+')';ctx.fillRect(s.x,s.y,s.size,s.size)}
+for(let r of rocks)drawRock(r);
+for(let c of comets){ctx.save();ctx.translate(c.x,c.y);ctx.rotate(Math.atan2(c.vy,c.vx)+Math.PI/2);let g=ctx.createLinearGradient(0,-55,0,15);g.addColorStop(0,'#ff5c23');g.addColorStop(1,'#fff4b0');ctx.fillStyle=g;ctx.shadowBlur=22;ctx.shadowColor='#ff702b';ctx.beginPath();ctx.moveTo(0,-55);ctx.lineTo(11,10);ctx.lineTo(-11,10);ctx.closePath();ctx.fill();ctx.restore()}
+for(let a of aliens){circle(a.x,a.y,a.r,'#b86be8',18);circle(a.x-6,a.y-2,3,'#fff');circle(a.x+6,a.y-2,3,'#fff')}
+for(let b of bullets)circle(b.x,b.y,4,b.color,12);
+for(let b of enemyShots)circle(b.x,b.y,5,'#f58cff',12);
+for(let p of powerups){circle(p.x,p.y,10,p.type==='shield'?'#54eaff':p.type==='damage'?'#ffbd65':'#8dffb7',15);ctx.fillStyle='#06101a';ctx.font='bold 11px sans-serif';ctx.textAlign='center';ctx.fillText(p.type==='shield'?'S':p.type==='damage'?'D':p.type==='rapid'?'R':'+',p.x,p.y+4)}
+for(let p of particles){ctx.globalAlpha=Math.max(0,p.life/p.max);circle(p.x,p.y,p.size,p.color,7)}ctx.globalAlpha=1;
+if(player.invuln%12<7)drawPlayer();ctx.restore()}
+for(let i=0;i<150;i++)stars.push({x:rand(0,W),y:rand(0,H),v:rand(.2,1.5),a:rand(.25,.9),size:rand(1,2)});
+addEventListener('keydown',e=>{keys[e.key]=true;if([' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key]=false);
+document.querySelectorAll('[data-key]').forEach(btn=>{let k=btn.dataset.key;btn.addEventListener('pointerdown',e=>{e.preventDefault();keys[k]=true});['pointerup','pointerleave','pointercancel'].forEach(ev=>btn.addEventListener(ev,()=>keys[k]=false))});
+$('fire').addEventListener('pointerdown',e=>{e.preventDefault();keys[' ']=true});['pointerup','pointerleave','pointercancel'].forEach(ev=>$('fire').addEventListener(ev,()=>keys[' ']=false));
+})();
+</script>
+</body>
+</html>
